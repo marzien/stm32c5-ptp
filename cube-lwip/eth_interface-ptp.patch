@@ -1,0 +1,115 @@
+--- a/interfaces/ethernet/eth_interface_no_os.c
++++ b/interfaces/ethernet/eth_interface_no_os.c
+@@ -20,6 +20,9 @@
+ 
+ #include "stm32_hal.h"
+ #include "mx_lwip.h"
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++#include "eth_ptp_lwip.h"
++#endif /* USE_HAL_ETH_PTP */
+ 
+ #include "lwip/pbuf.h"
+ #include "lwip/prot/ethernet.h"
+@@ -257,6 +260,11 @@
+   LWIP_UNUSED_ARG(channel);
+   LWIP_UNUSED_ARG(tx_pkt_addr);
+ 
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++  /* Report the Tx timestamp of a PTP event message before its pbuf is freed */
++  eth_ptp_hook_tx_complete(&tx_pkt_data);
++#endif /* USE_HAL_ETH_PTP */
++
+   if ((tx_pkt_data.status & HAL_ETH_TX_STATUS_LD) != 0U)
+   {
+     LWIP_ASSERT("TX LD requires p_data", tx_pkt_data.p_data != NULL);
+@@ -331,6 +339,11 @@
+     return HAL_OK;
+   }
+ 
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++  /* Attach the Rx hardware timestamp to the frame */
++  eth_ptp_hook_rx(first_pbuf, &rx_pkt_data);
++#endif /* USE_HAL_ETH_PTP */
++
+   p_netif = get_netif_from_table(p_eth, channel, rx_pkt_data.vlan_tag);
+   if (p_netif == NULL)
+   {
+@@ -502,6 +515,10 @@
+     tx_config.vlan_ctrl = HAL_ETH_TX_PKT_VLAN_INSERT;
+     tx_config.vlan_tag = p_netif_context->vlan_tag;
+   }
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++  /* Request a Tx timestamp for PTP event messages */
++  eth_ptp_hook_tx_request(p, &tx_config);
++#endif /* USE_HAL_ETH_PTP */
+ 
+   status = HAL_ETH_RequestTx(p_netif_context->p_hardware->p_eth, p_netif_context->tx_channel_id,
+                              eth_tx_buffers[tx_index], buffer_count, &tx_config);
+@@ -521,6 +538,9 @@
+ 
+   if (status != HAL_OK)
+   {
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++    eth_ptp_hook_tx_abort(p);
++#endif /* USE_HAL_ETH_PTP */
+     pbuf_free(p);
+     return ERR_MEM;
+   }
+--- a/interfaces/ethernet/eth_interface_freertos.c
++++ b/interfaces/ethernet/eth_interface_freertos.c
+@@ -21,6 +21,9 @@
+ 
+ #include "stm32_hal.h"
+ #include "mx_lwip.h"
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++#include "eth_ptp_lwip.h"
++#endif /* USE_HAL_ETH_PTP */
+ 
+ #include "FreeRTOS.h"
+ #include "queue.h"
+@@ -767,6 +770,10 @@
+         /* it will be used to free the entire pbuf chain when last eth_tx_buffer transfer is complete */
+         /* NOTE: this must be updated if the TX buffers notification strategy is changed */
+         tx_pkt_conf.p_data = (void *)message.pbuf;
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++        /* Request a Tx timestamp for PTP event messages */
++        eth_ptp_hook_tx_request(message.pbuf, &tx_pkt_conf);
++#endif /* USE_HAL_ETH_PTP */
+         do
+         {
+           hal_status = HAL_ETH_RequestTx(p_netif_context->p_hardware->p_eth,
+@@ -777,6 +784,12 @@
+             HAL_ETH_ExecDataHandler(p_netif_context->p_hardware->p_eth, p_netif_context->tx_channel_id, &output_channel_mask);
+           }
+         } while (hal_status == HAL_BUSY);
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++        if (hal_status != HAL_OK)
++        {
++          eth_ptp_hook_tx_abort(message.pbuf);
++        }
++#endif /* USE_HAL_ETH_PTP */
+ 
+       }
+       else
+@@ -823,6 +836,10 @@
+                             void *tx_pkt_addr, hal_eth_tx_cb_pkt_data_t tx_pkt_data)
+ {
+   struct pbuf *pbuf = NULL;
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++  /* Report the Tx timestamp of a PTP event message before its pbuf is freed */
++  eth_ptp_hook_tx_complete(&tx_pkt_data);
++#endif /* USE_HAL_ETH_PTP */
+   if (tx_pkt_data.errors == 0) /* to be checked */
+   {
+     if ((tx_pkt_data.status & HAL_ETH_TX_STATUS_LD) == HAL_ETH_TX_STATUS_LD)
+@@ -922,6 +939,10 @@
+     if (rx_pkt_data.status & HAL_ETH_RX_STATUS_LD)
+     {
+ 
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++      /* Attach the Rx hardware timestamp to the frame */
++      eth_ptp_hook_rx(first_pbuf, &rx_pkt_data);
++#endif /* USE_HAL_ETH_PTP */
+       /* find netif from ETH instance, RX channel, and RX VLAN matching policy */
+       p_netif = get_netif_from_table(p_eth, channel, rx_pkt_data.vlan_tag);
+       if (p_netif != NULL)

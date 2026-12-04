@@ -1,0 +1,237 @@
+--- a/hal/stm32c5xx_hal_eth.h
++++ b/hal/stm32c5xx_hal_eth.h
+@@ -50,6 +50,21 @@
+ #ifndef USE_HAL_ETH_MAX_RX_CH_NB
+ #define USE_HAL_ETH_MAX_RX_CH_NB         ETH_NB_OF_RX_CHANNEL     /*!< Number of available ETH Rx DMA channels */
+ #endif /* USE_HAL_ETH_MAX_RX_CH_NB */
++
++/* PTP patch: set USE_HAL_ETH_PTP to 1 (in stm32c5xx_hal_conf.h or on the command line) to report the
++   IEEE 1588 hardware timestamps of transmitted and received packets through the Tx/Rx complete
++   callbacks. The PTP system time itself is driven by stm32_eqos_ptp.c. */
++#ifndef USE_HAL_ETH_PTP
++#define USE_HAL_ETH_PTP                  0U
++#endif /* USE_HAL_ETH_PTP */
++
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++#ifndef USE_HAL_ETH_PTP_RX_CTXT_POLL
++#define USE_HAL_ETH_PTP_RX_CTXT_POLL     16U                      /*!< Number of reads of the Rx context descriptor
++                                                                       that carries the timestamp before the packet
++                                                                       is delivered without one */
++#endif /* USE_HAL_ETH_PTP_RX_CTXT_POLL */
++#endif /* USE_HAL_ETH_PTP */
+ /**
+   * @}
+   */
+@@ -534,6 +549,20 @@
+   * perform padding to meet the minimum Ethernet frame size requirements.
+   */
+ #define HAL_ETH_TX_PKT_CTRL_CRCPAD       0x00000020UL
++
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++/**
++  * @def HAL_ETH_TX_PKT_CTRL_TTSE
++  * @brief Enable IEEE 1588 Transmit Timestamp capture for this packet (PTP patch).
++  *
++  * When this control is enabled, the MAC captures the PTP system time when the start of the
++  * packet leaves the MAC. The value is reported to the Tx complete callback of the last buffer
++  * of the packet in @ref hal_eth_tx_cb_pkt_data_t timestamp_sec / timestamp_nsec, together with
++  * the @ref HAL_ETH_TX_STATUS_TTSS status flag.
++  * @note Timestamping must be enabled in ETH_MACTSCR (TSENA) for a timestamp to be captured.
++  */
++#define HAL_ETH_TX_PKT_CTRL_TTSE         0x00000040UL
++#endif /* USE_HAL_ETH_PTP */
+ /**
+   * @}
+   */
+@@ -1939,6 +1968,12 @@
+                                                                 This parameter can be a combination
+                                                                 of @ref ETH_Channel_Tx_Errors */
+   void                              *p_data;               /*!< Specifies Application packet pointer */
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++  uint32_t                          timestamp_sec;         /*!< PTP Tx timestamp, seconds part. Valid only when
++                                                                @ref HAL_ETH_TX_STATUS_TTSS is set in status */
++  uint32_t                          timestamp_nsec;        /*!< PTP Tx timestamp, nanoseconds part. Valid only when
++                                                                @ref HAL_ETH_TX_STATUS_TTSS is set in status */
++#endif /* USE_HAL_ETH_PTP */
+ } hal_eth_tx_cb_pkt_data_t;
+ 
+ /**
+@@ -1964,6 +1999,12 @@
+                                                                 double VLAN is enabled.
+                                                                 This parameter can be a value from 0x0 to 0xFFFF */
+ #endif /* USE_HAL_ETH_PARTIAL_VLAN_SUPPORT */
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++  uint32_t                          timestamp_sec;         /*!< PTP Rx timestamp, seconds part. Valid only when
++                                                                @ref HAL_ETH_RX_STATUS_TSA is set in status */
++  uint32_t                          timestamp_nsec;        /*!< PTP Rx timestamp, nanoseconds part. Valid only when
++                                                                @ref HAL_ETH_RX_STATUS_TSA is set in status */
++#endif /* USE_HAL_ETH_PTP */
+ } hal_eth_rx_cb_pkt_data_t;
+ /**
+   * @}
+--- a/hal/stm32c5xx_hal_eth.c
++++ b/hal/stm32c5xx_hal_eth.c
+@@ -483,6 +483,16 @@
+ #define ETH_DMA_RX_DESC_WBF_CTXT         0x40000000UL      /*!< RDES3 WBF : Receive Context Descriptor */
+ #define ETH_DMA_RX_DESC_WBF_PL           0x00007FFFUL      /*!< RDES3 WBF : Packet Length */
+ 
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++#define ETH_DMA_TX_DESC_RF_TTSE          0x40000000UL      /*!< TDES2 RF : Transmit Timestamp Enable */
++#define ETH_DMA_TX_DESC_WBF_TTSS         0x00020000UL      /*!< TDES3 WBF : Tx Timestamp Status */
++#define ETH_DMA_RX_DESC_WBF_RS1V         0x04000000UL      /*!< RDES3 WBF : Receive Status RDES1 Valid */
++#define ETH_DMA_RX_DESC_WBF_TSA          0x00004000UL      /*!< RDES1 WBF : Timestamp Available */
++#define ETH_DMA_RX_DESC_WBF_TD           0x00008000UL      /*!< RDES1 WBF : Timestamp Dropped */
++#define ETH_DMA_DESC_TS_INVALID          0xFFFFFFFFUL      /*!< RDES0/RDES1 CTXT : corrupted timestamp marker */
++#define ETH_DMA_DESC_TS_NSEC_MAX         1000000000UL      /*!< RDES0 CTXT : nanoseconds upper bound (excluded) */
++#endif /* USE_HAL_ETH_PTP */
++
+ #define ETH_DMA_RX_DESC_RF_OWN           0x80000000UL      /*!< RDES3 RF : descriptor is owned by DMA engine */
+ #define ETH_DMA_RX_DESC_RF_IOC           0x40000000UL      /*!< RDES3 RF : Interrupt Enabled on Completion */
+ #define ETH_DMA_RX_DESC_RF_BUF1V         0x01000000UL      /*!< RDES3 RF : Buffer 1 Address Valid */
+@@ -1350,6 +1360,10 @@
+ static void ETH_DMARxDescListInit(hal_eth_handle_t *heth, uint32_t ch, uint32_t *p_desc_mem,
+                                   uint32_t total_mem_size_byte);
+ static void ETH_RecycleRxDesc(hal_eth_handle_t *heth, uint32_t ch);
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++static void ETH_GetRxTimestamp(hal_eth_handle_t *heth, uint32_t ch, uint32_t pkt_desc_idx,
++                               uint32_t used_desc_cnt, hal_eth_rx_cb_pkt_data_t *p_rx_pkt_data);
++#endif /* USE_HAL_ETH_PTP */
+ static eth_rx_dma_process_state_t ETH_DMA_GetRxProcessState(const ETH_TypeDef *p_ethx, uint32_t ch);
+ static hal_status_t ETH_AlignDescSize(uint32_t app_req_size, uint32_t *p_desc_size);
+ __STATIC_INLINE void ETH_GetTXChIndex(uint32_t *p_tx_ch, uint32_t channel);
+@@ -6983,6 +6997,23 @@
+                                            | HAL_ETH_RX_ERROR_GP | HAL_ETH_RX_ERROR_CRC), p_dma_rx_desc->desc3);
+         rx_pkt_data.p_data = p_dma_rx_desc->p_app_data;
+ 
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++        /* The timestamp of a packet is written by the DMA in the context descriptor that follows the
++           last descriptor of the packet. RDES1 is valid only when RS1V is set. */
++        if (((p_dma_rx_desc->desc3 & (HAL_ETH_RX_STATUS_LD | ETH_DMA_RX_DESC_WBF_RS1V))
++             == (HAL_ETH_RX_STATUS_LD | ETH_DMA_RX_DESC_WBF_RS1V)))
++        {
++          if ((p_dma_rx_desc->desc1 & ETH_DMA_RX_DESC_WBF_TD) != 0UL)
++          {
++            STM32_SET_BIT(rx_pkt_data.status, HAL_ETH_RX_STATUS_TD);
++          }
++          if ((p_dma_rx_desc->desc1 & ETH_DMA_RX_DESC_WBF_TSA) != 0UL)
++          {
++            ETH_GetRxTimestamp(heth, ch, rx_desc_idx, rx_total_used_desc, &rx_pkt_data);
++          }
++        }
++#endif /* USE_HAL_ETH_PTP */
++
+         if (heth->rx_channels[ch].p_rx_complete_cb(heth, ETH_GET_RX_CH_ID(ch),
+                                                    p_dma_rx_desc->p_pkt_addr, rec_pkt_size, rx_pkt_data) != HAL_OK)
+         {
+@@ -7006,6 +7037,78 @@
+   return output_channel;
+ }
+ 
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++/**
++  * @brief  Read the IEEE 1588 timestamp of a received packet (PTP patch).
++  *
++  * When the MAC timestamps a received packet, it sets RDES1 TSA in the last descriptor of the
++  * packet and writes the timestamp in the next descriptor, which it turns into a context
++  * descriptor (RDES3 CTXT set): RDES0 holds the nanoseconds and RDES1 the seconds. The DMA can
++  * close the context descriptor slightly after the packet descriptor, so it is read a bounded
++  * number of times. When it is not ready the packet is delivered without timestamp, and the
++  * context descriptor is recycled later by ETH_ExecRxDataHandler() like any other one.
++  *
++  * The context descriptor is only read here, never released, so the descriptor accounting of
++  * ETH_ExecRxDataHandler() is unchanged.
++  *
++  * @param  heth           Pointer to HAL ETH handle
++  * @param  ch             RX channel index (zero-based)
++  * @param  pkt_desc_idx   Index of the last descriptor of the packet
++  * @param  used_desc_cnt  Number of descriptors in use, packet descriptor included
++  * @param  p_rx_pkt_data  Rx callback data, updated with the timestamp and HAL_ETH_RX_STATUS_TSA
++  */
++static void ETH_GetRxTimestamp(hal_eth_handle_t *heth, uint32_t ch, uint32_t pkt_desc_idx,
++                               uint32_t used_desc_cnt, hal_eth_rx_cb_pkt_data_t *p_rx_pkt_data)
++{
++  eth_dma_descriptor_t *p_ctxt_desc;
++  uint32_t ctxt_desc_idx = pkt_desc_idx;
++  uint32_t desc3;
++  uint32_t ts_nsec;
++  uint32_t ts_sec;
++
++  /* The context descriptor must be a descriptor already handed to the DMA. */
++  if (used_desc_cnt < 2UL)
++  {
++    return;
++  }
++
++  ETH_INCR_DESC_INDEX(ctxt_desc_idx, heth->rx_channels[ch].rx_desc_list.total_desc_cnt);
++  p_ctxt_desc = ETH_GET_DESC_INDEX(heth->rx_channels[ch].rx_desc_list, ctxt_desc_idx);
++
++  for (uint32_t retry = 0UL; retry < USE_HAL_ETH_PTP_RX_CTXT_POLL; retry++)
++  {
++#if defined (USE_HAL_ETH_REGISTER_CALLBACKS) && (USE_HAL_ETH_REGISTER_CALLBACKS == 1)
++    heth->p_cache_invalidate_cb(heth, ETH_GET_RX_CH_ID(ch), p_ctxt_desc,
++                                heth->rx_channels[ch].rx_desc_list.desc_len_byte);
++#else  /* USE_HAL_ETH_REGISTER_CALLBACKS */
++    HAL_ETH_CacheInvalidateCallback(heth, ETH_GET_RX_CH_ID(ch),
++                                    p_ctxt_desc, heth->rx_channels[ch].rx_desc_list.desc_len_byte);
++#endif /* USE_HAL_ETH_REGISTER_CALLBACKS */
++
++    desc3 = p_ctxt_desc->desc3;
++    if ((desc3 & ETH_DMA_RX_DESC_WBF_OWN) == 0UL)
++    {
++      if ((desc3 & ETH_DMA_RX_DESC_WBF_CTXT) != 0UL)
++      {
++        /* Read the timestamp only once the DMA has released the descriptor. */
++        __DMB();
++        ts_nsec = p_ctxt_desc->desc0;
++        ts_sec  = p_ctxt_desc->desc1;
++        /* All-ones marks a corrupted timestamp; a valid nanoseconds field is below 1e9. */
++        if ((ts_nsec < ETH_DMA_DESC_TS_NSEC_MAX) && (ts_sec != ETH_DMA_DESC_TS_INVALID))
++        {
++          p_rx_pkt_data->timestamp_sec  = ts_sec;
++          p_rx_pkt_data->timestamp_nsec = ts_nsec;
++          STM32_SET_BIT(p_rx_pkt_data->status, HAL_ETH_RX_STATUS_TSA);
++        }
++      }
++      /* Released descriptor: either the context descriptor, or no timestamp will follow. */
++      break;
++    }
++  }
++}
++#endif /* USE_HAL_ETH_PTP */
++
+ /**
+   * @brief  Initialize and start an Rx DMA channel.
+   * @param  heth Pointer to a hal_eth_handle_t structure.
+@@ -7432,6 +7535,14 @@
+ 
+   /*****************    Normal descriptors configuration     ******************************/
+   STM32_SET_BIT(p_dma_tx_desc->desc3, ETH_DMA_TX_DESC_RF_FD);
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++  /* Transmit timestamp request, valid only in the first descriptor of the packet. The timestamp
++     is written back in the last descriptor of the packet. */
++  if ((attributes & HAL_ETH_TX_PKT_CTRL_TTSE) != 0UL)
++  {
++    STM32_SET_BIT(p_dma_tx_desc->desc2, ETH_DMA_TX_DESC_RF_TTSE);
++  }
++#endif /* USE_HAL_ETH_PTP */
+   /* Check for CRC Padding feature, Valid only for first descriptor */
+   if ((attributes & HAL_ETH_TX_PKT_CTRL_CRCPAD) != 0UL)
+   {
+@@ -7555,6 +7666,17 @@
+                                               | HAL_ETH_TX_ERROR_LC | HAL_ETH_TX_ERROR_NC | HAL_ETH_TX_ERROR_LOC
+                                               | HAL_ETH_TX_ERROR_PC | HAL_ETH_TX_ERROR_JT), p_dma_tx_desc->desc3);
+         tx_cb_pkt_data.p_data = p_dma_tx_desc->p_app_data;
++#if defined(USE_HAL_ETH_PTP) && (USE_HAL_ETH_PTP == 1)
++        /* Write-back format of the last descriptor: TDES0 = timestamp nanoseconds,
++           TDES1 = timestamp seconds, valid when TDES3 TTSS is set. */
++        if ((p_dma_tx_desc->desc3 & (ETH_DMA_TX_DESC_RF_LD | ETH_DMA_TX_DESC_WBF_TTSS))
++            == (ETH_DMA_TX_DESC_RF_LD | ETH_DMA_TX_DESC_WBF_TTSS))
++        {
++          tx_cb_pkt_data.timestamp_nsec = p_dma_tx_desc->desc0;
++          tx_cb_pkt_data.timestamp_sec  = p_dma_tx_desc->desc1;
++          STM32_SET_BIT(tx_cb_pkt_data.status, HAL_ETH_TX_STATUS_TTSS);
++        }
++#endif /* USE_HAL_ETH_PTP */
+ 
+         if (heth->tx_channels[ch].p_tx_complete_cb(heth, ETH_GET_TX_CH_ID(ch), p_dma_tx_desc->p_pkt_addr,
+                                                    tx_cb_pkt_data) != HAL_OK)
