@@ -122,6 +122,15 @@ Bare-metal test firmware, built with STM32CubeMX2 HAL2 2.1.0 and `stm32c5xx_hal_
 
 Two problems the board run found are fixed in this version: the old patch did not apply to HAL 2.1.0, and the Rx refill could stop (see "Rx refill with timestamps").
 
+The same firmware was then run on HAL 2.1.0 with `stm32c5xx_hal_eth-ptp-v2.1.0.patch` as it is now (with the refill fix):
+
+| Rx ring | Without the fix | With the fix |
+|---|---|---|
+| 170 descriptors, 16 buffers (4 KB area) | Rx stops after about 10 frames; 16 buffers parked in context slots | **94/94 pass**; every frame of both 2000-frame bursts received and timestamped |
+| 32 descriptors, 16 buffers (`mem_size_byte`) | 94/94 pass | **94/94 pass** |
+
+With the fix, Rx-Tx in PHY loopback was 920 ns on one run and 960 ns on another. The step between link-ups is 40 ns, one 25 MHz MII clock.
+
 ### Build and host checks
 
 - All target code (except the FreeRTOS path, see below) compiles with **zero warnings** for Cortex-M33 (`clang --target=thumbv8m.main-none-eabi`, `-Wall -Wextra`, `-Wconversion` on the clock driver), against the STM32CubeC5 v2.1 HAL, DFP, lwIP 2.2.1 and the NUCLEO-C5A3ZG example configuration.
@@ -134,8 +143,8 @@ Two problems the board run found are fixed in this version: the old patch did no
 
 ## Not verified
 
-- **The Rx refill fix (`ETH_TakeParkedRxBuffer()`, and returning parked buffers on stop) has not run on hardware yet.** It compiles and has been checked in a host model of the ring. To check it on the board, run the test firmware with the oversized ring (`PTP_TEST_OVERSIZED_RX_RING=1`, 170 descriptors for 16 buffers) on the patched HAL. Without the fix that configuration stops after about 10 frames.
-- **The 2.1.0 default ring (2 descriptors per buffer) without the fix.** The host model predicts it can also stall under sustained timestamped traffic once every buffer is parked, but the board ran 2000+ frames through it without a stall. One of the two is wrong about the DMA. The fix makes this irrelevant, but until it has run on the board, size the ring as in step 6.
+- **Returning parked buffers on channel stop or abort.** This part of the refill fix compiles but has not run: the board test never stops the Rx channel.
+- **Why the 2.1.0 default ring (2 descriptors per buffer) never stalled without the fix.** A host model of the ring predicts it can stall under sustained timestamped traffic, but the board ran 2000+ frames through it. One of the two is wrong about the DMA. With the fix, the board passes both this ring and a 170-descriptor one.
 - **`cube-lwip/` and `ptp_slave.c` against a real master.** The board test covered the clock driver and the HAL patch, not the lwIP glue, the frame classifier on real traffic, or the servo. Test against `ptp4l` as described above. `eth_interface-ptp.patch` targets lwIP `hal2` 2.5.1. It has not been checked with the lwIP that CubeMX2 ships next to HAL 2.1.0.
 - The Rx filter `EQOS_PTP_RX_FILTER_PTP_V2` (`SNAPTYPSEL=01`) timestamps Sync, Delay_Req and Follow_Up on the board. It does not timestamp Announce, which the slave does not need. If Sync frames from a real master arrive without a timestamp (`rx_no_timestamp` in the slave status), switch to `EQOS_PTP_RX_FILTER_ALL`.
 - The HAL 2.2.0 patch has only been compiled. Only the 2.1.0 patch has run on the board.
